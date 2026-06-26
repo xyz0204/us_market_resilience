@@ -1,0 +1,407 @@
+# ============================================================
+# 市场供需状态显示器 — 冻结版 v6
+# 状态: FROZEN
+# 冻结日期: 2026-06-26
+# 警告: 此文件内容一旦哈希存档，任何字段改动均视为新版本研究。
+#        V1 换皮诊断运行后，禁止将改动后结果回写为本版证据。
+# ============================================================
+
+spec_version: "v6"
+frozen_date: "2026-06-26"
+
+# ────────────────────────────────────────────
+# 通用规则（所有维度共用）
+# ────────────────────────────────────────────
+universal_rules:
+
+  pit_ranking:
+    method: "full_history_percentile_strict"
+    formula: |
+      Given decision_date t and dimension value v_t:
+        history = { value_s : s < t, value_s is valid (not NOT_CLASSIFIABLE, not NOT_MEASURABLE) }
+        percentile_rank_t = 100 * count(v in history where v < v_t) / count(history)
+      Strictly historical: current month t is excluded from the denominator.
+      Tied historical values: counted as strictly less than only if v < v_t (not <=).
+      Result range: [0, 100). Value 0 means new all-time low; approaches 100 for new all-time high.
+    boundary_lower_pct: 33.333333
+    boundary_upper_pct: 66.666667
+    classification_rules:
+      "下": "percentile_rank_t <= 33.333333"
+      "平": "33.333333 < percentile_rank_t <= 66.666667"
+      "上": "percentile_rank_t > 66.666667"
+    min_history_months: 36
+    insufficient_history_sentinel: "NOT_CLASSIFIABLE"
+
+  stale_signal_warning:
+    trigger_consecutive_months: 12
+    trigger_condition: "dimension classification remains identical (上 or 下) for >= 12 consecutive months"
+    display_message: "该维度可能进入历史未见的新水平区间，PIT排名参考意义下降"
+
+  anti_lookahead_assertion:
+    rule: |
+      For any PIT operation at decision_date t:
+        ASSERT all(record.as_of_timestamp <= t) for every data record used.
+      Violation: raise AssertionError, halt processing, do NOT silently pass.
+    applies_to: "every dimension, every historical rank computation"
+
+  dimension_absence:
+    primary_supply_absent_sentinel: "PRIMARY_SUPPLY_NOT_MEASURABLE"
+    historical_matching_rule: |
+      When primary_supply dimension is absent (NOT_MEASURABLE) in current month t,
+      Part-7 historical matching only considers months s where primary_supply was
+      also NOT_MEASURABLE. Never mix measurable vs. not-measurable months in matching.
+
+# ────────────────────────────────────────────
+# 六个维度定义
+# ────────────────────────────────────────────
+dimensions:
+
+  - id: interest_rate_policy
+    label: "利率/政策"
+    label_en: "Interest Rate / Policy"
+
+    series:
+      - id: DGS2
+        source: "FRED (US Treasury / Federal Reserve)"
+        description: "2-Year Treasury Constant Maturity Rate, daily, percent"
+        url_template: "https://fred.stlouisfed.org/series/DGS2"
+
+    formula: |
+      VALUE_t = DGS2 closing value on last valid trading day of month t
+      Units: percent (e.g., 4.25 means 4.25%)
+    formula_notes: "End-of-month value captures the market's final pricing for the month."
+
+    direction: "高/上行 → 拖累 (high or rising = resilience drag)"
+    direction_logic: "Higher short-end rates increase cost of capital, tighten financial conditions."
+
+    freq_aggregation:
+      method: "end_of_month"
+      rule: "Take the last valid (non-null) trading day DGS2 value within calendar month t."
+
+    release_timing:
+      data_reference_month: "same as market_knows_month"
+      market_knows_date: "T+1 trading day after measurement date (near real-time)"
+      as_of_timestamp: "date of the end-of-month trading day itself"
+
+    missing_rule:
+      intra_month_gap: "If specific trading day missing: use most recent prior valid value within same month."
+      full_month_missing: "NOT_CLASSIFIABLE"
+
+    start_date: "1976-06-01"
+
+
+  - id: duration_supply
+    label: "久期供给"
+    label_en: "Duration Supply"
+
+    series:
+      - id: THREEFYTP10
+        source: "FRED (Federal Reserve Bank of New York, Adrian-Crump-Moench model)"
+        description: "10-Year Treasury Term Premium, daily, percent"
+        url_template: "https://fred.stlouisfed.org/series/THREEFYTP10"
+
+    formula: |
+      VALUE_t = THREEFYTP10 value on last valid trading day of month t
+      Units: percent (can be negative when term premium is compressed)
+    formula_notes: |
+      ACM term premium measures excess compensation demanded to hold long-duration
+      Treasuries vs rolling short positions. Directly captures duration supply pressure:
+      when supply exceeds demand, investors require higher premium.
+
+    direction: "高（期限溢价大）→ 拖累 (high term premium = duration supply pressure = drag)"
+
+    freq_aggregation:
+      method: "end_of_month"
+      rule: "Take the last valid trading day THREEFYTP10 value within calendar month t."
+
+    release_timing:
+      data_reference_month: "same as market_knows_month (published with ~1-week lag by FRBNY)"
+      market_knows_date: "typically available within same calendar month"
+      as_of_timestamp: "date of the end-of-month value used"
+
+    missing_rule:
+      intra_month_gap: "If specific day missing: use most recent prior valid value within same month."
+      full_month_missing: "NOT_CLASSIFIABLE"
+
+    start_date: "1961-06-14"
+
+
+  - id: liquidity
+    label: "流动性"
+    label_en: "Liquidity"
+
+    series:
+      - id: WALCL
+        source: "FRED (Federal Reserve H.4.1)"
+        description: "Fed Total Assets (Less Eliminations from Consolidation), weekly Wednesday level, billions USD"
+        url_template: "https://fred.stlouisfed.org/series/WALCL"
+      - id: WTREGEN
+        source: "FRED (Federal Reserve H.4.1)"
+        description: "U.S. Treasury General Account, weekly Wednesday level, billions USD"
+        url_template: "https://fred.stlouisfed.org/series/WTREGEN"
+      - id: RRPTTLD
+        source: "FRED (Federal Reserve)"
+        description: "Overnight Reverse Repurchase Agreements (ON RRP), weekly, billions USD"
+        url_template: "https://fred.stlouisfed.org/series/RRPTTLD"
+
+    formula: |
+      Regime selection by month_t:
+
+      if month_t >= 2013-07-01:
+        NET_LIQUIDITY_t = WALCL_t - WTREGEN_t - RRPTTLD_t
+
+      elif month_t >= 2003-01-01:
+        NET_LIQUIDITY_t = WALCL_t - WTREGEN_t
+        # RRPTTLD assumed 0: pre-RRP-era, ON RRP facility not yet significant
+
+      else:  # month_t < 2003-01-01
+        NET_LIQUIDITY_t = WALCL_t
+        # Both WTREGEN and RRPTTLD assumed 0: pre-modern-Fed-balance-sheet era
+
+      All values in billions USD.
+      The regime-switch assumptions (RRPTTLD=0 pre-2013, WTREGEN=0 pre-2003)
+      are frozen here and cannot be revised after V1 runs.
+
+    direction: "高（流动性宽裕）→ 利好；低（流动性收缩）→ 拖累"
+    direction_logic: "Net liquidity flowing into financial markets supports asset prices."
+
+    freq_aggregation:
+      method: "last_thursday_weekly"
+      rule: |
+        H.4.1 publishes weekly data as of Wednesday; released the following Thursday.
+        Take the last published weekly observation whose release Thursday falls
+        within or before the last calendar day of month t.
+
+    release_timing:
+      data_reference_week: "Wednesday of the reference week"
+      market_knows_date: "Thursday following the reference Wednesday (~1-week lag)"
+      as_of_timestamp: "the Thursday release date of the chosen weekly observation"
+
+    missing_rule:
+      weekly_missing: "If last-Thursday observation missing: use most recent available weekly value within month t."
+      full_month_missing: "NOT_CLASSIFIABLE"
+
+    start_date: "2002-12-18"
+
+
+  - id: primary_supply
+    label: "一级市场供给"
+    label_en: "Primary Market Supply"
+
+    series:
+      - id: EDGAR_PRIMARY_SUPPLY
+        source: "SEC EDGAR EFTS (Electronic Full-Text Search System)"
+        description: |
+          Custom derived monthly series: total equity capital raised via completed
+          IPO and follow-on offerings, billions USD. Not a pre-built FRED series.
+
+    formula: |
+      PRIMARY_SUPPLY_t = SUM of actual_proceeds_USD for all offerings where:
+        1. pricing_date is within calendar month t
+        2. offering_type in:
+             IPO:       S-1 registration + 424B4 final prospectus
+             Follow-on: S-3 / S-3ASR registration + 424B3 or 424B5 final prospectus
+        3. status = 'completed' (final prospectus publicly filed on EDGAR)
+        4. actual_proceeds_USD is from the final prospectus (not preliminary range)
+
+      Exclusions (do not count):
+        - Debt-only offerings (investment-grade bonds, high-yield, converts pure debt)
+        - Pure preferred stock with no equity conversion feature
+        - SPAC IPO trust deposits prior to completed de-SPAC merger
+        - Rights offerings where proceeds are not yet received
+
+      Units: billions USD, rounded to 2 decimal places.
+
+    outcome_isolation_gate:
+      allowed_inputs:
+        - "SEC EDGAR raw filings (S-1, S-3, 424B series, 8-A)"
+        - "Manual annotation of offering documents"
+        - "Securities master data (CUSIP, ticker, issuer name)"
+        - "Trading volume (for completeness verification only, not outcome filtering)"
+      prohibited_inputs:
+        - "Stock price or return data"
+        - "Yield or spread data"
+        - "Event-study outcomes"
+        - "Regression or model outputs"
+        - "Any backtesting products"
+      mount_policy: "Read-only mount; SHA-256 hash manifest required for every input file batch."
+      audit_trail: "Each offering record must link to its EDGAR accession number."
+
+    direction: "高（抽水大）→ 拖累 (large capital drain from secondary markets = drag)"
+
+    freq_aggregation:
+      method: "monthly_sum"
+      rule: "Cumulative sum of completed-offering proceeds where pricing_date is in month t."
+
+    release_timing:
+      entry_rule: |
+        An offering's proceeds enter the state only AFTER its final prospectus (424B)
+        is publicly filed on EDGAR. Proceeds are NOT backdated to the pricing date
+        if the filing occurs after month t ends.
+      as_of_timestamp: "EDGAR public filing date of the final prospectus (424B)"
+
+    missing_rule:
+      unverifiable: "If EDGAR data unavailable or unverifiable for month t: PRIMARY_SUPPLY_NOT_MEASURABLE"
+      note: "NOT_MEASURABLE ≠ NOT_CLASSIFIABLE. See universal_rules.dimension_absence."
+
+    start_date: "1993-01-01"
+
+
+  - id: volatility_structure
+    label: "波动率结构"
+    label_en: "Volatility Structure"
+
+    series:
+      - id: VIXCLS
+        source: "FRED (CBOE)"
+        description: "CBOE Volatility Index (VIX), daily close"
+        url_template: "https://fred.stlouisfed.org/series/VIXCLS"
+
+    formula: |
+      VALUE_t = arithmetic_mean( VIXCLS_d for d in valid_trading_days(month_t) )
+      valid_trading_days = days where VIXCLS_d is not null within month t
+      Units: VIX points (dimensionless index)
+    formula_notes: |
+      Monthly arithmetic mean of daily VIX closes captures full-month stress level.
+      Term structure (backwardation/contango) is not separately measured in this version;
+      VIX alone is the frozen measure. No composite weighting parameter introduced.
+
+    direction: "高 → 拖累 (high implied volatility = market stress = drag on resilience)"
+
+    freq_aggregation:
+      method: "monthly_arithmetic_mean"
+      rule: "Mean of all available daily VIX closing values within calendar month t."
+
+    release_timing:
+      data_reference_month: "same as market_knows_month (real-time daily)"
+      market_knows_date: "last trading day of month t (when final daily value for month is available)"
+      as_of_timestamp: "last trading day of month t"
+
+    missing_rule:
+      partial_month: "If >= 1 valid trading day exists in month: compute mean of available days only."
+      full_month_missing: "NOT_CLASSIFIABLE"
+
+    start_date: "1990-01-02"
+
+
+  - id: inflation
+    label: "通胀"
+    label_en: "Inflation"
+
+    series:
+      - id: CPILFESL
+        source: "Bureau of Labor Statistics (BLS) via FRED"
+        description: |
+          Consumer Price Index for All Urban Consumers: All Items Less Food and Energy
+          (Core CPI), monthly, seasonally adjusted, index base 1982-84=100
+        url_template: "https://fred.stlouisfed.org/series/CPILFESL"
+
+    formula: |
+      CPILFESL_YoY_t = (CPILFESL_t / CPILFESL_{t-12} - 1) * 100     # percent YoY
+      VALUE_t        = CPILFESL_YoY_t - 2.0                          # deviation from Fed 2% target
+
+      Units: percentage points (e.g., VALUE_t = 1.5 means core CPI is 3.5% YoY,
+             which is 1.5 pp above the 2.0% target)
+      Reference baseline: 2.0% — the Federal Reserve's explicit stated inflation target.
+      This baseline is a fixed constant, not a rolling or historical average.
+
+    direction: "正偏离（VALUE_t > 0，高于目标）→ 拖累；负偏离 → 利好"
+
+    freq_aggregation:
+      method: "native_monthly"
+      rule: "BLS publishes monthly index values directly. No further aggregation applied."
+
+    release_timing:
+      data_reference_month: "month T (e.g., May data)"
+      market_knows_date: "approximately days 10-15 of month T+1 (BLS CPI release schedule)"
+      as_of_timestamp: "actual BLS public release date for month T data"
+      pit_alignment: |
+        State for month T is assigned using T+1 release date as as_of_timestamp.
+        Rank for month T uses only history with as_of_timestamp <= T+1 release date.
+
+    missing_rule:
+      delayed_release: |
+        Await BLS publication. No interpolation.
+        If BLS release is delayed > 30 calendar days beyond scheduled date:
+        output NOT_CLASSIFIABLE for that month until BLS publishes.
+      requires_t_minus_12: "If CPILFESL_{t-12} is unavailable: NOT_CLASSIFIABLE"
+
+    start_date: "1957-02-01"
+
+
+# ────────────────────────────────────────────
+# V1 换皮诊断阈值（必须在运行V1之前确认）
+# ────────────────────────────────────────────
+v1_diagnostic_thresholds:
+
+  pc1_dominance:
+    threshold: 0.60
+    definition: |
+      Compute PCA on the 6-dimensional matrix of monthly PIT percentile ranks
+      (only months where all 6 dimensions are valid).
+      If PC1 explains >= 60% of total variance: condition "PC1高度主导" is TRUE.
+
+  regression_explained:
+    r2_threshold: 0.60
+    regressors: ["DGS2_level_eom", "DGS2_mom_change"]
+    definition: |
+      For each dimension d, regress its monthly PIT percentile rank on
+      [DGS2 end-of-month level, DGS2 month-over-month change].
+      If R² >= 0.60: dimension d is "被大量解释".
+    systemic_threshold: 4
+    definition_systemic: |
+      If count(dimensions where R² >= 0.60) >= 4 (out of 6): condition "系统性被解释" is TRUE.
+
+  case_2017:
+    description: "利率上行但市场不脆弱 — 防止把加息等同于危机"
+    reference_period: ["2017-01", "2017-12"]
+    false_alarm_definition: |
+      interest_rate_policy dimension is classified as 上 (drag) for >= 6 months
+      within calendar year 2017.
+      Rationale: DGS2 at 1.3-1.9% in 2017 is historically LOW (full history back to 1976
+      includes 5-15% rates); correct PIT ranking should place 2017 rates in 下/平.
+      If system shows 上 for most of 2017, it's conflating rate-level with rate-direction.
+    condition_name: "2017_FALSE_ALARM"
+
+  case_2011_aug_oct:
+    description: "核心换皮反例：利率走低(~0.36%→0.17%)但VIX飙至48，9月底仍>40"
+    reference_months: ["2011-08", "2011-09", "2011-10"]
+    observed_facts:
+      dgs2_direction: "fell from ~0.36% (Jul 2011) to ~0.17% (Oct 2011)"
+      vix_level: "peaked ~48 in Aug 2011, remained >40 through Sep 2011, >30 in Oct 2011"
+    escape_definition: |
+      System shows >= 3 non-rate dimensions (out of volatility_structure, duration_supply,
+      liquidity, primary_supply, inflation) classified as 上 (drag)
+      in at least 2 of the 3 reference months.
+      Interpretation: non-rate dimensions have independent information, pulling the
+      overall picture away from the "low rates = everything fine" illusion.
+    failed_escape_definition: |
+      System shows <= 1 non-rate dimension classified as 上 (drag)
+      in all 3 reference months simultaneously.
+      Interpretation: all dimensions track rates, system fails to see 2011 stress.
+    condition_name: "2011_FAILED_ESCAPE"
+
+  case_2020_march:
+    description: "COVID压力案例 — 仅测系统能否如实显示压力；不作为预测失败的一票否决"
+    reference_month: "2020-03"
+    stress_definition: |
+      At least 4 of 6 dimensions classified as 上 (drag) using data as_of 2020-03-31.
+    condition_name: "2020_STRESS_VISIBLE"
+    veto_power: false
+    note: |
+      2020-03 is a pressure case only. A system that correctly refuses to predict
+      black swans (§9 of buildspec) should NOT be penalized for not signaling
+      COVID before it happened. This case only tests post-hoc data representation.
+
+  kill_condition:
+    name: "SKIN_CHANGE_CONFIRMED"
+    logic: "ALL_OF"
+    required_conditions:
+      - "pc1_variance_explained >= 0.60"
+      - "count(dim.r2 >= 0.60) >= 4"
+      - "2017_FALSE_ALARM == TRUE"
+      - "2011_FAILED_ESCAPE == TRUE"
+    consequence: "六维是利率换皮，显示器失去独立意义 → 降级或终止项目"
+    note: |
+      All four conditions must hold simultaneously. If ANY condition fails,
+      the system is NOT declared skin-change. Partial alignment is not a kill signal.

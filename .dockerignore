@@ -1,0 +1,24 @@
+# Python
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/.pytest_cache/
+
+# Dev database (Docker uses a volume)
+market_resilience.db
+backend/market_resilience.db
+
+# Secrets (passed via environment, not baked in)
+.env
+
+# Frontend build artifacts (built inside container)
+frontend/node_modules/
+frontend/dist/
+
+# Git
+.git/
+.gitignore
+
+# IDE
+.vscode/
+.idea/
