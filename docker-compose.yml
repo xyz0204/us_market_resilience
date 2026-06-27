@@ -9,6 +9,8 @@ services:
       - DB_PATH=/data/market_resilience.db
     volumes:
       - db_data:/data
+    ports:
+      - "20001:8000"
     restart: unless-stopped
 
   frontend:
@@ -16,7 +18,7 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
     ports:
-      - "${PORT:-80}:80"
+      - "10001:80"
     depends_on:
       - backend
     restart: unless-stopped

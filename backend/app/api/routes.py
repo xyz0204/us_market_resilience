@@ -282,6 +282,83 @@ def get_vulnerability_at(as_of: str):
     return _vuln_to_out(v)
 
 
+class BacktestDimData(BaseModel):
+    percentile: Optional[float]
+    value: Optional[float]
+    is_drag: Optional[bool]
+
+
+class BacktestRow(BaseModel):
+    month: str
+    dims: dict[str, BacktestDimData]
+
+
+class BacktestResult(BaseModel):
+    event_month: str
+    rows: list[BacktestRow]
+    dim_order: list[str]
+    dim_labels: dict[str, str]
+
+
+@router.get("/backtest/{year_month}", response_model=BacktestResult)
+def get_backtest(year_month: str):
+    """
+    Return PIT percentiles for 5 visible dims over 4 months (t-3, t-2, t-1, t).
+    year_month format: YYYY-MM
+    """
+    import calendar as _cal
+    from app.engine.dimension_state import compute_snapshot, DIMENSION_MAP
+
+    try:
+        year = int(year_month[:4])
+        month = int(year_month[5:7])
+    except (ValueError, IndexError):
+        raise HTTPException(400, "Format must be YYYY-MM")
+
+    # Build 6 decision dates: t-3, t-2, t-1, t, t+1, t+2
+    decision_dates: list[date] = []
+    for delta in range(3, -3, -1):
+        m = month - delta
+        y = year
+        while m <= 0:
+            m += 12
+            y -= 1
+        while m > 12:
+            m -= 12
+            y += 1
+        last_day = _cal.monthrange(y, m)[1]
+        decision_dates.append(date(y, m, last_day))
+
+    dim_order = [
+        "interest_rate_policy", "duration_supply", "liquidity",
+        "volatility_structure", "inflation",
+    ]
+    dim_labels = {d: DIMENSION_MAP[d][2] for d in dim_order}  # label_zh
+
+    rows = []
+    for d in decision_dates:
+        snap = compute_snapshot(d)
+        dims_data: dict[str, BacktestDimData] = {}
+        for s in snap.dimensions:
+            if s.dimension_id in dim_order:
+                dims_data[s.dimension_id] = BacktestDimData(
+                    percentile=s.rank_result.percentile,
+                    value=s.rank_result.current_value,
+                    is_drag=s.is_drag,
+                )
+        rows.append(BacktestRow(
+            month=f"{d.year}-{d.month:02d}",
+            dims=dims_data,
+        ))
+
+    return BacktestResult(
+        event_month=year_month,
+        rows=rows,
+        dim_order=dim_order,
+        dim_labels=dim_labels,
+    )
+
+
 @router.post("/refresh", response_model=RefreshResult)
 def trigger_refresh(force: bool = Query(False)):
     from app.data.fred_client import refresh_all

@@ -70,6 +70,24 @@ export interface HistoricalMatch {
   state: Record<string, string | null>
 }
 
+export interface BacktestDimData {
+  percentile: number | null
+  value: number | null
+  is_drag: boolean | null
+}
+
+export interface BacktestRow {
+  month: string
+  dims: Record<string, BacktestDimData>
+}
+
+export interface BacktestResult {
+  event_month: string
+  rows: BacktestRow[]
+  dim_order: string[]
+  dim_labels: Record<string, string>
+}
+
 export const api = {
   getSnapshot: (date?: string) =>
     http.get<SystemSnapshot>(date ? `/snapshot/${date}` : '/snapshot').then(r => r.data),
@@ -90,4 +108,7 @@ export const api = {
 
   getStatus: () =>
     http.get('/status').then(r => r.data),
+
+  getBacktest: (yearMonth: string) =>
+    http.get<BacktestResult>(`/backtest/${yearMonth}`).then(r => r.data),
 }

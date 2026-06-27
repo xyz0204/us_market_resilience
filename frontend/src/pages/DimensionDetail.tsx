@@ -14,6 +14,91 @@ const DIM_LABELS: Record<string, { zh: string; en: string; unit: string }> = {
   inflation:            { zh: '通胀',        en: 'Inflation',               unit: 'pp vs 2%' },
 }
 
+interface DimMeta {
+  source: string
+  formula: string
+  highMeans: string
+  lowMeans: string
+  note?: string
+}
+
+const DIM_META: Record<string, DimMeta> = {
+  interest_rate_policy: {
+    source: 'FRED · DGS2（美国2年期国债收益率）',
+    formula: '直接使用市场收益率，月末值，单位 %',
+    highMeans: '货币政策紧缩，短端融资成本高。股票估值承压，企业再融资难度上升，风险资产整体拖累。',
+    lowMeans: '政策宽松，低利率环境对风险资产估值构成支撑，资金成本低。',
+  },
+  duration_supply: {
+    source: 'FRED · THREEFYTP10（纽约联储 ACM 久期溢价模型）',
+    formula: '持有10年期国债相比滚动持有短债的额外回报要求，单位 %',
+    highMeans: '市场要求更高的久期补偿——政府发长债成本上升，债市吸走更多资金，与风险资产形成竞争。',
+    lowMeans: '投资者愿意以较低溢价持有长久期债，长端供给压力小，资金争夺强度低。',
+    note: '注意方向：数值越低，债市吸引力越小，对股市越中性/利好；数值上升则债市竞争压力加大。',
+  },
+  liquidity: {
+    source: 'FRED · WALCL（美联储总资产）- WTREGEN（财政部TGA账户）- RRPTTLD（隔夜逆回购）',
+    formula: 'NET_LIQUIDITY = WALCL − WTREGEN − RRPTTLD\nNET_LIQ_YOY = (当月净流动性 / 12个月前 − 1) × 100',
+    highMeans: '流动性同比扩张——美联储在净注水（QE 或缩表放缓），金融系统可用资金增加，风险资产受益。',
+    lowMeans: '流动性同比收缩——美联储在净抽水（QT），货币乘数下降，市场缓冲垫变薄。',
+    note: '使用 YoY 变化率而非绝对值，消除经济体量增长带来的长期上升趋势，真实衡量Fed在注水还是抽水。',
+  },
+  volatility_structure: {
+    source: 'FRED · BAMLH0A0HYM2（ICE BofA 美国高收益债 OAS）',
+    formula: '高收益债相对同期限国债的期权调整利差，单位 bps（1% = 100 bps）',
+    highMeans: '信用市场承压，投资者要求更高风险补偿。通常伴随流动性收紧、违约预期上升，风险资产整体拖累。',
+    lowMeans: '信用环境宽松，市场风险偏好高，资金向高风险资产流入，对股市结构支撑。',
+  },
+  inflation: {
+    source: 'FRED · CPILFESL（核心CPI，剔除食品和能源）',
+    formula: 'INFLATION_INDEX = 核心CPI 同比% − 2.0\n历史排名仅使用 2000年1月后的数据（互联网时代起）',
+    highMeans: '通胀显著超出 Fed 2% 目标——货币政策被迫维持紧缩，压制估值，拖累韧性。',
+    lowMeans: '通胀接近或低于目标——Fed 有降息空间，货币政策弹性大，市场环境宽松。',
+    note: '历史窗口限定为 2000 年后：互联网+全球化时代通胀中枢已系统性下移，与工业时代（1960-1990）高通胀数据不可类比。',
+  },
+}
+
+function DimExplainer({ dimId }: { dimId: string }) {
+  const m = DIM_META[dimId]
+  if (!m) return null
+  return (
+    <div className="mt-6 bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-5">
+      <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-wider">
+        指标说明
+      </h2>
+
+      <div className="space-y-1">
+        <div className="text-xs text-gray-500 uppercase tracking-wide">数据来源</div>
+        <div className="text-sm text-gray-300">{m.source}</div>
+      </div>
+
+      <div className="space-y-1">
+        <div className="text-xs text-gray-500 uppercase tracking-wide">计算方式</div>
+        <pre className="text-sm text-gray-300 font-mono bg-gray-950 rounded-lg px-4 py-3 whitespace-pre-wrap leading-relaxed">
+          {m.formula}
+        </pre>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="rounded-lg bg-red-950/20 border border-red-900/40 p-4">
+          <div className="text-xs text-red-400 font-semibold mb-1">数值偏高时</div>
+          <div className="text-sm text-gray-300 leading-relaxed">{m.highMeans}</div>
+        </div>
+        <div className="rounded-lg bg-green-950/20 border border-green-900/40 p-4">
+          <div className="text-xs text-green-400 font-semibold mb-1">数值偏低时</div>
+          <div className="text-sm text-gray-300 leading-relaxed">{m.lowMeans}</div>
+        </div>
+      </div>
+
+      {m.note && (
+        <div className="rounded-lg bg-yellow-950/20 border border-yellow-900/30 px-4 py-3 text-xs text-yellow-400 leading-relaxed">
+          {m.note}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function DimensionDetail() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
@@ -131,6 +216,10 @@ export function DimensionDetail() {
             />
           )}
         </div>
+
+        {id && DIM_META[id] && (
+          <DimExplainer dimId={id} />
+        )}
       </main>
     </div>
   )
